@@ -52,6 +52,23 @@ table 50404 "Revo Pay. Method Mapping"
             Caption = 'Cliente pasarela';
             ToolTip = 'Especifica el cliente pasarela (p. ej. Dojo) contra el que se cobra: se crea una segunda línea a ese cliente con el mismo nº de documento, de modo que el cobro salda la factura del cliente y queda pendiente en la pasarela hasta su liquidación. Vacío = la contrapartida de la sección de diario.';
             TableRelation = Customer;
+
+            trigger OnValidate()
+            begin
+                if "Gateway Customer No." = '' then
+                    "Post Tips" := false;
+            end;
+        }
+        field(14; "Post Tips"; Boolean)
+        {
+            Caption = 'Contabilizar propinas';
+            ToolTip = 'Especifica si las propinas de los cobros con este método se contabilizan: el efecto al cliente pasarela se crea por cobro + propina (lo que liquida la pasarela) y la propina se abona en la Cuenta propinas de la configuración Revo. Requiere cliente pasarela.';
+
+            trigger OnValidate()
+            begin
+                if "Post Tips" then
+                    TestField("Gateway Customer No.");
+            end;
         }
     }
 

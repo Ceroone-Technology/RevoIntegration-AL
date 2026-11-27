@@ -123,6 +123,12 @@ table 50412 "Revo Payment"
             ToolTip = 'Especifica el número de la línea de diario creada al cliente pasarela (0 si el método no tiene pasarela).';
             Editable = false;
         }
+        field(28; "Tip Journal Line No."; Integer)
+        {
+            Caption = 'Nº línea diario propina';
+            ToolTip = 'Especifica el número de la línea de diario de la propina, a la cuenta de propinas (0 si el cobro no tiene propina o el método no la contabiliza).';
+            Editable = false;
+        }
     }
 
     keys

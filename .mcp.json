@@ -111,6 +111,20 @@
         "clientId": "e908fd12-4885-4e50-8e8e-a6e9e03ded81",
         "callbackPort": 33418
       }
+    },
+    "bc-oleamigos": {
+      "type": "http",
+      "url": "https://mcp.businesscentral.dynamics.com",
+      "headers": {
+        "TenantId": "32d2ebdf-566d-41b5-892f-7a6b530c58bc",
+        "EnvironmentName": "Production",
+        "Company": "=?base64?T0xFIFkgQU1JR09TIFMuTC4=?=",
+        "ConfigurationName": "CLAUDE-LECTURA"
+      },
+      "oauth": {
+        "clientId": "e908fd12-4885-4e50-8e8e-a6e9e03ded81",
+        "callbackPort": 33418
+      }
     }
   }
 }

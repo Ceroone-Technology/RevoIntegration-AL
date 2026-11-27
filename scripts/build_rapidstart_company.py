@@ -143,6 +143,39 @@ COMPANIES = {
             },
         },
     },
+    # Ole y Amigos SL (empresa BC «OLE Y AMIGOS S.L.», OTRO TENANT 32d2ebdf-566d-41b5-892f-7a6b530c58bc): centro Veltins.
+    # Lo procesaba el Laravel (ClientNameEnum Veltins = 2, tenant Revo «veltins», iniciales OVE) hasta el 04/11/2026.
+    # Ole Almozara (OOA) está cerrado: no se configura. Comprobado por MCP (bc-oleamigos) el 27/11/2026:
+    #  - plantilla de cobros «RECIBOS D» (no COBROS), secciones VE* con contrapartida (caja 5700831 / 44128 3x);
+    #  - productos con sufijo _VT y numeración propia (sin 12_VT ni 17_VT): ver super_groups;
+    #  - no hay secciones de Impagado, Bizum, Transferencia, Glovo efectivo ni Propinas: esos métodos quedan sin mapeo
+    #    (Transferencia/Crédito/Invitación, en Omitir). En oct–nov 2026 Veltins solo cobró en efectivo y Visa.
+    "OLEAMIGOS": {
+        "package_name": "Revo - Ole y Amigos: centro OVE (Veltins)",
+        "template": "RECIBOS D",
+        "super_groups": [
+            (7, None, "7", "OFF", 0),
+            (8, None, "8", "COMIDA", 0),
+            (9, None, "9", "BEBIDA", 0),
+            (10, None, "10", "DUCHAS", 0),
+            (11, None, "11", "TABACO", 0),
+            (13, None, "13", "TIENDA", 0),
+            (14, None, "14", "STAFF", 0),
+            (15, None, "15", "VENDING", 0),
+            (16, None, "16", "GIFT CARD", 1),
+        ],
+        "centers": {
+            "OVE": {
+                "name": "Veltins", "tenant": "veltins", "generic": "X83000000",
+                "dim3c": "083", "dim1s": "SRE3", "series": ("OVES", "OVEN", "OVER"), "items": "VT",
+                "batch": {
+                    "EFECTIVO": "VEEFECTIVO", "TARJETA": "VEVISA", "GLOVO": "VEGLOVO", "GOURMET": "VEGOURMET",
+                    "RESTAUR": "VERESTAURA", "SODEXO": "VESODEXO", "COVER": "VESTRIPE", "UBER": "VEUBER",
+                    "MARCHAN": "VEMARCHAND", "VOLVER": "VEVOLVEREM", "CREDITO": "VECREDITO",
+                },
+            },
+        },
+    },
 }
 
 # Letra, tipo (0 factura, 1 abono, 2 excluido), serie (0 S, 1 N, 2 R), exige NIF, descripción
@@ -228,10 +261,10 @@ def letter_rows(centers):
             for code in centers for l, k, s, n, d in LETTERS]
 
 
-def super_group_rows(centers):
+def super_group_rows(centers, super_groups=SUPER_GROUPS):
     rows = []
     for code, c in centers.items():
-        for sg, vat, item, desc, keep in SUPER_GROUPS:
+        for sg, vat, item, desc, keep in super_groups:
             rows.append([("CenterCode", code, True), ("SuperGroupID", str(sg), True),
                          ("SpecificVAT", "1" if vat is not None else "0", True), ("VAT", str(vat or 0), True),
                          ("ItemNo", f"{item}_{c['items']}", False), ("Description", desc, False),
@@ -239,16 +272,18 @@ def super_group_rows(centers):
     return rows
 
 
-def pay_method_rows(centers):
+def pay_method_rows(centers, template="COBROS"):
     rows = []
     for code, c in centers.items():
         for method, action, key, same_pm in PAY_METHODS:
             if key and key not in c["batch"]:
-                continue
+                if action != 1:
+                    continue
+                key = None  # método omitido sin sección en esta empresa: se mapea igual, en Omitir
             batch = c["batch"][key] if key else ""
             rows.append([("CenterCode", code, True), ("RevoPaymentMethod", method, True),
                          ("MappingAction", str(action), False),
-                         ("JournalTemplateName", "COBROS", False), ("JournalBatchName", batch, False),
+                         ("JournalTemplateName", template, False), ("JournalBatchName", batch, False),
                          ("PaymentMethodCode", batch if same_pm else "", False)])
     return rows
 
@@ -259,8 +294,9 @@ def build_xml(company_code, company):
         # (id tabla, elemento, page id, orden, filas)
         (50401, "RevoCenter", 50401, 1, center_rows(centers)),
         (50402, "RevoDocLetterSetup", 50403, 2, letter_rows(centers)),
-        (50403, "RevoSuperGroupMapping", 50404, 3, super_group_rows(centers)),
-        (50404, "RevoPayMethodMapping", 50405, 4, pay_method_rows(centers)),
+        (50403, "RevoSuperGroupMapping", 50404, 3,
+         super_group_rows(centers, company.get("super_groups", SUPER_GROUPS))),
+        (50404, "RevoPayMethodMapping", 50405, 4, pay_method_rows(centers, company.get("template", "COBROS"))),
     ]
     out = ['<?xml version="1.0" encoding="UTF-16" standalone="yes"?>',
            f'<DataList MinCountForAsyncImport="100000" ExcludeConfigTables="1" ProductVersion="" '

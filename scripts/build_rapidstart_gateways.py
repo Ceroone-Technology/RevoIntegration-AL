@@ -10,7 +10,7 @@ Sin pasarela: Transferencia, Crédito y Bizum (la deuda queda en el cliente; Biz
 (efectivo) (pendiente de confirmar con Luis) y Propinas (sin cuenta).
 
 Mismo formato que build_rapidstart_company.py (XML UTF-16 con raíz <DataList>, comprimido en GZip).
-Uso:  python3 build_rapidstart_gateways.py <carpeta_salida>     (genera REVO-PAS-<EMPRESA>.rapidstart para las 7)
+Uso:  python3 build_rapidstart_gateways.py <carpeta_salida> [EMPRESA]   (sin EMPRESA genera REVO-PAS-<EMPRESA> de todas)
 """
 import gzip
 import os
@@ -27,7 +27,13 @@ COMPANIES = {
     "ZUROLE": [("ZCA", "Carnivoro", "85", True), ("ZSM", "Smooth", "86", True)],
     "ROSVIPLE": [("RLA", "Lagoness", "80", True), ("ROL", "Ole San Sebastian", "81", True),
                  ("ROZ", "Ole Zurita", "87", True)],
+    # Otro tenant (32d2ebdf-…). Cuentas 4412830–38 y 4415831 comprobadas por MCP (bc-oleamigos) el 27/11/2026.
+    "OLEAMIGOS": [("OVE", "Veltins", "83", True)],
 }
+
+# Grupos registro negocio / IVA negocio de los clientes pasarela por empresa (por defecto NAC/NAC; en Ole y Amigos el
+# cliente de contado X83000000 usa NACIONAL/NACIONAL, comprobado por MCP el 27/11/2026).
+POSTING_GROUPS = {"OLEAMIGOS": ("NACIONAL", "NACIONAL")}
 
 # Clave, etiqueta, cuenta (plantilla: {dd} = 2 cifras del centro), métodos de Revo que van a esa pasarela
 GATEWAYS = [
@@ -69,7 +75,7 @@ def gateway_code(center, key):
     return f"PAS-{center}-{key}"
 
 
-def build_rows(centers):
+def build_rows(centers, gen_bus="NAC", vat_bus="NAC"):
     groups, customers, mappings = [], [], []
     for center, name, dd, has_manual in centers:
         for key, label, account, methods in GATEWAYS:
@@ -80,7 +86,7 @@ def build_rows(centers):
                            ("ReceivablesAccount", account.format(dd=dd), False),
                            ("BillsAccount", account.format(dd=dd), False)])
             customers.append([("No", code, True), ("Name", desc, False), ("CustomerPostingGroup", code, False),
-                              ("GenBusPostingGroup", "NAC", False), ("VATBusPostingGroup", "NAC", False),
+                              ("GenBusPostingGroup", gen_bus, False), ("VATBusPostingGroup", vat_bus, False),
                               ("PaymentTermsCode", "CON", False),
                               ("PaymentMethodCode", GATEWAY_PAYMENT_METHOD, False)])
             method_list = methods + (["Tarjeta Manual"] if key == "VISA" and has_manual else [])
@@ -94,7 +100,7 @@ def build_rows(centers):
 
 
 def build_xml(company):
-    groups, customers, mappings = build_rows(COMPANIES[company])
+    groups, customers, mappings = build_rows(COMPANIES[company], *POSTING_GROUPS.get(company, ("NAC", "NAC")))
     tables = [
         # (id tabla, elemento, page id, orden, filas): grupos antes que clientes y clientes antes que el mapeo
         (92, "CustomerPostingGroup", 110, 1, groups),
@@ -120,8 +126,11 @@ def build_xml(company):
 
 def main():
     out_dir = sys.argv[1] if len(sys.argv) > 1 else "."
+    only = sys.argv[2].upper() if len(sys.argv) > 2 else None
     os.makedirs(out_dir, exist_ok=True)
     for company in COMPANIES:
+        if only and company != only:
+            continue
         xml, tables = build_xml(company)
         with gzip.open(os.path.join(out_dir, f"REVO-PAS-{company}.rapidstart"), "wb") as f:
             f.write(xml.encode("utf-16"))

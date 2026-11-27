@@ -574,6 +574,13 @@ codeunit 50408 "Revo Sync Orchestrator"
                             Reason := StrSubstNo(RedoPaymentMissingTxt, RevoHeader."Revo Invoice No.", RevoPayment."Payment Method");
                             exit(false);
                         end;
+                    if RevoPayment."Tip Journal Line No." <> 0 then
+                        if not AddLinkedLine(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name",
+                            RevoPayment."Tip Journal Line No.", LinesToDelete)
+                        then begin
+                            Reason := StrSubstNo(RedoPaymentMissingTxt, RevoHeader."Revo Invoice No.", RevoPayment."Payment Method");
+                            exit(false);
+                        end;
                 end;
             until RevoPayment.Next() = 0;
         // 2. Otras líneas de la factura en el diario: si las creó la integración (H3) se borran también; si no, no se toca.
@@ -600,6 +607,7 @@ codeunit 50408 "Revo Sync Orchestrator"
             RevoPayment."Journal Batch Name" := '';
             RevoPayment."Journal Line No." := 0;
             RevoPayment."Gateway Journal Line No." := 0;
+            RevoPayment."Tip Journal Line No." := 0;
             RevoPayment."Error Message" := '';
             RevoPayment.Attempts := 0;
             RevoPayment.Modify();

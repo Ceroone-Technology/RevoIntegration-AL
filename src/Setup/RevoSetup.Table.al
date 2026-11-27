@@ -97,6 +97,12 @@ table 50400 "Revo Setup"
             Caption = 'Registrar automáticamente si cuadra';
             ToolTip = 'Especifica si la sincronización registra las facturas y abonos cuyo documento BC cuadra con Revo en importe y líneas. Los que no cuadran quedan en borrador con el motivo.';
         }
+        field(60; "Tip G/L Account No."; Code[20])
+        {
+            Caption = 'Cuenta propinas';
+            ToolTip = 'Especifica la cuenta contable (465…) donde se registran las propinas de los cobros cuyo método tiene marcado Contabilizar propinas. La propina se suma al efecto del cliente pasarela y se abona en esta cuenta.';
+            TableRelation = "G/L Account" where("Account Type" = const(Posting), Blocked = const(false));
+        }
     }
 
     keys

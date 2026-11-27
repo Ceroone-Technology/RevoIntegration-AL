@@ -146,6 +146,8 @@ codeunit 50417 "Revo Payment Poster"
                     OwnLines.Add(RevoPayment."Journal Line No.");
                     if RevoPayment."Gateway Journal Line No." <> 0 then
                         OwnLines.Add(RevoPayment."Gateway Journal Line No.");
+                    if RevoPayment."Tip Journal Line No." <> 0 then
+                        OwnLines.Add(RevoPayment."Tip Journal Line No.");
                 end;
             until RevoPayment.Next() = 0;
     end;

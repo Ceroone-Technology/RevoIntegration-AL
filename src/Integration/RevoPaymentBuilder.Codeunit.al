@@ -30,6 +30,8 @@ codeunit 50405 "Revo Payment Builder"
         PaymentDescriptionTxt: Label 'Factura %1 - %2 (%3)', Comment = '%1 = nº factura Revo, %2 = método de pago, %3 = caja';
         PaymentMethodTxt: Label 'Metodo de pago: %1', Comment = '%1 = método de pago';
         GatewayDescriptionTxt: Label 'Factura %1 - %2', Comment = '%1 = nº factura Revo, %2 = método de pago';
+        TipDescriptionTxt: Label 'Propina factura %1 - %2', Comment = '%1 = nº factura Revo, %2 = método de pago';
+        TipAccountMissingErr: Label 'El método "%1" del centro %2 contabiliza propinas, pero falta la Cuenta propinas en la Configuración Revo.', Comment = '%1 = método, %2 = centro';
 
     procedure CreateJournalLine(var RevoPayment: Record "Revo Payment")
     var
@@ -39,8 +41,11 @@ codeunit 50405 "Revo Payment Builder"
         GenJournalBatch: Record "Gen. Journal Batch";
         GenJournalLine: Record "Gen. Journal Line";
         LastGenJournalLine: Record "Gen. Journal Line";
+        RevoSetup: Record "Revo Setup";
         LineAmount: Decimal;
+        TipAmount: Decimal;
         GatewayLineNo: Integer;
+        TipLineNo: Integer;
         IsCreditMemo: Boolean;
         IsReversed: Boolean;
     begin
@@ -71,6 +76,13 @@ codeunit 50405 "Revo Payment Builder"
         // línea positiva: ya no es un Pago que liquide la factura, sino un cargo suelto (H5).
         LineAmount := -RevoPayment.Amount;
         IsReversed := (IsCreditMemo and (LineAmount < 0)) or ((not IsCreditMemo) and (LineAmount > 0));
+        // Propina: se comprueba la cuenta antes de crear ninguna línea, para no dejar el cobro a medias.
+        TipAmount := GetTipToPost(RevoPayment, PayMethodMapping, IsCreditMemo, IsReversed);
+        if TipAmount <> 0 then begin
+            RevoSetup.GetSetup();
+            if RevoSetup."Tip G/L Account No." = '' then
+                Error(TipAccountMissingErr, RevoPayment."Payment Method", RevoPayment."Center Code");
+        end;
 
         // Bloqueo antes de leer el último nº de línea: dos procesos a la vez en la misma sección (dos relanzamientos,
         // o un relanzamiento y la tarea diaria) calculaban el mismo nº y uno fallaba con «Ya existe el registro» (H4).
@@ -126,14 +138,18 @@ codeunit 50405 "Revo Payment Builder"
         OnBeforeInsertGenJournalLine(GenJournalLine, RevoPayment, RevoHeader);
         GenJournalLine.Insert(true);
         GatewayLineNo := 0;
+        TipLineNo := 0;
         if PayMethodMapping."Gateway Customer No." <> '' then
-            GatewayLineNo := InsertGatewayLine(GenJournalLine, PayMethodMapping."Gateway Customer No.", RevoCenter, RevoHeader, RevoPayment);
+            GatewayLineNo := InsertGatewayLine(GenJournalLine, PayMethodMapping."Gateway Customer No.", RevoCenter, RevoHeader, RevoPayment, TipAmount);
+        if TipAmount <> 0 then
+            TipLineNo := InsertTipLine(GenJournalLine, GatewayLineNo, RevoSetup."Tip G/L Account No.", RevoCenter, RevoHeader, RevoPayment, TipAmount);
 
         RevoPayment.Status := RevoPayment.Status::Created;
         RevoPayment."Journal Template Name" := GenJournalLine."Journal Template Name";
         RevoPayment."Journal Batch Name" := GenJournalLine."Journal Batch Name";
         RevoPayment."Journal Line No." := GenJournalLine."Line No.";
         RevoPayment."Gateway Journal Line No." := GatewayLineNo;
+        RevoPayment."Tip Journal Line No." := TipLineNo;
         RevoPayment."Error Message" := '';
         RevoPayment."Processed At" := CurrentDateTime();
         RevoPayment.Modify(true);
@@ -148,7 +164,7 @@ codeunit 50405 "Revo Payment Builder"
     /// que un 1, 2… por factura chocaba («Ya existe efecto G02001/1», 15/11/2026). Forma de pago = la del cliente pasarela.
     /// La factura de Revo va en Nº documento externo y en la descripción, para verla en los movimientos de la pasarela.
     /// </summary>
-    local procedure InsertGatewayLine(PaymentLine: Record "Gen. Journal Line"; GatewayCustomerNo: Code[20]; RevoCenter: Record "Revo Center"; RevoHeader: Record "Revo Invoice Header"; RevoPayment: Record "Revo Payment"): Integer
+    local procedure InsertGatewayLine(PaymentLine: Record "Gen. Journal Line"; GatewayCustomerNo: Code[20]; RevoCenter: Record "Revo Center"; RevoHeader: Record "Revo Invoice Header"; RevoPayment: Record "Revo Payment"; TipAmount: Decimal): Integer
     var
         GatewayLine: Record "Gen. Journal Line";
     begin
@@ -164,7 +180,8 @@ codeunit 50405 "Revo Payment Builder"
         GatewayLine.Validate("Bal. Account No.", '');
         GatewayLine."External Document No." := PaymentLine."External Document No.";
         GatewayLine.Comment := PaymentLine.Comment;
-        GatewayLine.Validate(Amount, -PaymentLine.Amount);
+        // Con propina, el efecto es lo cobrado en el datáfono (cobro + propina), que es lo que liquida la pasarela.
+        GatewayLine.Validate(Amount, -PaymentLine.Amount + TipAmount);
         // La forma de pago es la del cliente pasarela (la trae Account No.); solo si no tiene, la del cobro.
         if (GatewayLine."Payment Method Code" = '') and (PaymentLine."Payment Method Code" <> '') then
             GatewayLine.Validate("Payment Method Code", PaymentLine."Payment Method Code");
@@ -181,6 +198,58 @@ codeunit 50405 "Revo Payment Builder"
             GatewayLine."Shortcut Dimension 1 Code", GatewayLine."Shortcut Dimension 2 Code");
         GatewayLine.Insert(true);
         exit(GatewayLine."Line No.");
+    end;
+
+    /// <summary>
+    /// Propina a contabilizar: solo si el método la contabiliza (Contabilizar propinas, que exige cliente pasarela), el
+    /// cobro es de factura y normal (no devolución ni cambio devuelto, H5) y Revo trae propina. En Revo la propina no
+    /// está incluida en Amount: lo cobrado en el datáfono es Amount + Tip (CCAS-000097440: 0,80 + 11,30 = 12,10).
+    /// Decisión de contabilidad (Pablo, 23/11/2026): solo Visa, cuenta 465 por empresa; las de efectivo no se registran.
+    /// </summary>
+    local procedure GetTipToPost(RevoPayment: Record "Revo Payment"; PayMethodMapping: Record "Revo Pay. Method Mapping"; IsCreditMemo: Boolean; IsReversed: Boolean): Decimal
+    begin
+        if not PayMethodMapping."Post Tips" then
+            exit(0);
+        if PayMethodMapping."Gateway Customer No." = '' then
+            exit(0);
+        if IsCreditMemo or IsReversed then
+            exit(0);
+        if RevoPayment.Tip <= 0 then
+            exit(0);
+        exit(RevoPayment.Tip);
+    end;
+
+    /// <summary>
+    /// Línea de la propina: al haber de la cuenta de propinas por el importe de la propina, con el mismo nº de documento,
+    /// sin contrapartida. Cuadra el documento: pago al cliente (haber, venta) + propina (haber) = efecto (debe, total).
+    /// Lleva el mismo Nº documento externo y comentario que el cobro, para que Rehacer cobros y Registrar cobros la
+    /// reconozcan como de la integración.
+    /// </summary>
+    local procedure InsertTipLine(PaymentLine: Record "Gen. Journal Line"; GatewayLineNo: Integer; TipAccountNo: Code[20]; RevoCenter: Record "Revo Center"; RevoHeader: Record "Revo Invoice Header"; RevoPayment: Record "Revo Payment"; TipAmount: Decimal): Integer
+    var
+        TipLine: Record "Gen. Journal Line";
+    begin
+        TipLine.Init();
+        TipLine."Journal Template Name" := PaymentLine."Journal Template Name";
+        TipLine."Journal Batch Name" := PaymentLine."Journal Batch Name";
+        TipLine."Line No." := GatewayLineNo + 10000;
+        TipLine.SetUpNewLine(PaymentLine, PaymentLine.Amount, true);
+        TipLine.Validate("Posting Date", PaymentLine."Posting Date");
+        TipLine.Validate("Document Type", TipLine."Document Type"::" ");
+        TipLine.Validate("Account Type", TipLine."Account Type"::"G/L Account");
+        TipLine.Validate("Account No.", TipAccountNo);
+        TipLine.Validate("Bal. Account Type", TipLine."Bal. Account Type"::"G/L Account");
+        TipLine.Validate("Bal. Account No.", '');
+        TipLine."Document No." := PaymentLine."Document No.";
+        TipLine."External Document No." := PaymentLine."External Document No.";
+        TipLine.Comment := PaymentLine.Comment;
+        TipLine.Description := CopyStr(StrSubstNo(TipDescriptionTxt, RevoHeader."Revo Invoice No.", RevoPayment."Payment Method"),
+            1, MaxStrLen(TipLine.Description));
+        TipLine.Validate(Amount, -TipAmount);
+        DimHelper.ApplyCenterDimension(RevoCenter, TipLine."Dimension Set ID",
+            TipLine."Shortcut Dimension 1 Code", TipLine."Shortcut Dimension 2 Code");
+        TipLine.Insert(true);
+        exit(TipLine."Line No.");
     end;
 
     /// <summary>Nº efecto: nº de movimiento del cobro Revo, único en la empresa (ver InsertGatewayLine).</summary>

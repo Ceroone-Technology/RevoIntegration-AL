@@ -19,6 +19,7 @@ page 50405 "Revo Pay. Method Mappings"
                 field("Journal Batch Name"; Rec."Journal Batch Name") { }
                 field("Payment Method Code"; Rec."Payment Method Code") { }
                 field("Gateway Customer No."; Rec."Gateway Customer No.") { }
+                field("Post Tips"; Rec."Post Tips") { }
             }
         }
     }

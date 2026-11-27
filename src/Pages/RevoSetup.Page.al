@@ -31,6 +31,11 @@ page 50400 "Revo Setup"
                 field("Customer Template Code"; Rec."Customer Template Code") { }
                 field("Auto-Post Matching Docs"; Rec."Auto-Post Matching Docs") { }
             }
+            group(Payments)
+            {
+                Caption = 'Cobros';
+                field("Tip G/L Account No."; Rec."Tip G/L Account No.") { }
+            }
             group(Sync)
             {
                 Caption = 'Sincronización';
