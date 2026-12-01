@@ -41,6 +41,69 @@ codeunit 50410 "Revo Posting Subscribers"
     end;
 
     /// <summary>
+    /// Abonos de Revo sin «Nº factura corregida» (Revo no envía la factura que rectifica): BC España pregunta «¿Desea
+    /// continuar?» y, si se responde No, cancela el registro (CCAR-000000526, 19/11/2026). Para los documentos de la
+    /// integración se responde Sí sin preguntar, salvo que la configuración de ventas haga obligatorio el dato o el tipo
+    /// de corrección lo exija: entonces BC hace su comprobación normal.
+    /// </summary>
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Sales-Post", 'OnBeforeCheckCorrectedInvoice', '', false, false)]
+    local procedure OnBeforeCheckCorrectedInvoice(var SalesHeader: Record "Sales Header"; var IsHandled: Boolean)
+    var
+        SalesSetup: Record "Sales & Receivables Setup";
+    begin
+        if not SalesHeader."Revo Integration Doc." then
+            exit;
+        if SalesHeader."Corrected Invoice No." <> '' then
+            exit;
+        if SalesHeader."Correction Type" in [SalesHeader."Correction Type"::Replacement, SalesHeader."Correction Type"::Removal] then
+            exit;
+        if not SalesSetup.Get() then
+            exit;
+        if SalesSetup."Correct. Doc. No. Mandatory" then
+            exit;
+        IsHandled := true;
+    end;
+
+    /// <summary>
+    /// Reembolso de un abono con cliente pasarela: la línea de la pasarela es de tipo Abono y, sin serie en la sección,
+    /// lleva como Nº documento el nº del abono de venta. BC lo rechaza («Ya existe la venta Abono GALR-000001243»,
+    /// volcado del sandbox, 01/12/2026) porque el abono ya está registrado con ese nº. Solo se omite esa comprobación
+    /// para la línea pasarela de un cobro Revo de ese mismo abono; el resto de líneas siguen la comprobación normal.
+    /// </summary>
+    [EventSubscriber(ObjectType::Codeunit, Codeunit::"Gen. Jnl.-Check Line", 'OnBeforeCheckSalesDocNoIsNotUsed', '', false, false)]
+    local procedure OnBeforeCheckSalesDocNoIsNotUsed(DocType: Option; DocNo: Code[20]; var IsHandled: Boolean; GenJournalLine: Record "Gen. Journal Line"; var OldCustLedgerEntry: Record "Cust. Ledger Entry")
+    var
+        RevoHeader: Record "Revo Invoice Header";
+        RevoPayment: Record "Revo Payment";
+    begin
+        if IsHandled then
+            exit;
+        if GenJournalLine."Document Type" <> GenJournalLine."Document Type"::"Credit Memo" then
+            exit;
+        if GenJournalLine."Account Type" <> GenJournalLine."Account Type"::Customer then
+            exit;
+        if DocNo = '' then
+            exit;
+        RevoHeader.SetCurrentKey("Sales Document Type", "Sales Document No.");
+        RevoHeader.SetRange("Sales Document Type", RevoHeader."Sales Document Type"::"Credit Memo");
+        RevoHeader.SetRange("Sales Document No.", DocNo);
+        if not RevoHeader.FindSet() then
+            exit;
+        repeat
+            RevoPayment.Reset();
+            RevoPayment.SetCurrentKey("Header Entry No.");
+            RevoPayment.SetRange("Header Entry No.", RevoHeader."Entry No.");
+            RevoPayment.SetRange("Journal Template Name", GenJournalLine."Journal Template Name");
+            RevoPayment.SetRange("Journal Batch Name", GenJournalLine."Journal Batch Name");
+            RevoPayment.SetRange("Gateway Journal Line No.", GenJournalLine."Line No.");
+            if not RevoPayment.IsEmpty() then begin
+                IsHandled := true;
+                exit;
+            end;
+        until RevoHeader.Next() = 0;
+    end;
+
+    /// <summary>
     /// Completa la hora en los documentos registrados de facturas Revo que se registraron sin ella.
     /// Devuelve el nº de documentos actualizados.
     /// </summary>

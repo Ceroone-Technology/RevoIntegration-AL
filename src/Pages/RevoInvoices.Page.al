@@ -278,6 +278,19 @@ page 50410 "Revo Invoices"
                     Orchestrator.OpenRelaunchDialog(Rec."Center Code", Rec."Invoice Date");
                 end;
             }
+            action(BulkPost)
+            {
+                Caption = 'Volcar en segundo plano';
+                Image = PostBatch;
+                ToolTip = 'Encola en la cola de proyectos el volcado de un centro y un rango de días: registra las facturas y abonos que cuadran con Revo, rehace los cobros sin registrar que lo necesiten (nº de documento, nº de efecto, propinas) y los registra. Lo que no cuadra queda en borrador con su motivo. El resultado de cada día queda en el Registro de sincronizaciones.';
+
+                trigger OnAction()
+                var
+                    Orchestrator: Codeunit "Revo Sync Orchestrator";
+                begin
+                    Orchestrator.OpenBulkPostDialog(Rec."Center Code", Rec."Invoice Date");
+                end;
+            }
             action(DeleteStaging)
             {
                 Caption = 'Vaciar facturas Revo';
@@ -344,6 +357,7 @@ page 50410 "Revo Invoices"
             actionref(DeleteDraft_Promoted; DeleteDraft) { }
             actionref(RefreshStatuses_Promoted; RefreshStatuses) { }
             actionref(RelaunchDay_Promoted; RelaunchDay) { }
+            actionref(BulkPost_Promoted; BulkPost) { }
             actionref(OpenDocument_Promoted; OpenDocument) { }
             actionref(Payments_Promoted; Payments) { }
         }

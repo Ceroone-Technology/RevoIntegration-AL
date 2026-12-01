@@ -22,6 +22,12 @@ cliente: **Luis Huapaya** (Ceroone). Detalle técnico y estructura: [README.md](
 | Sandbox **Development_20260421** (copia de producción del 18/04/2026) | Pruebas y publicación con Ctrl+F5 (`.vscode/launch.json`) |
 | **Production** | Solo instalación por `.app` (Administración de extensiones) y el paso a paso |
 
+## Estado a 01/12/2026
+
+- **1.0.29.0 compilada y probada en el sandbox (GAL 04–07/08/2026), pendiente de instalar en producción** (Production y Olé y Amigos). Pablo dio el OK el 01/12 para «volcar todo» y cerrar noviembre.
+- Novedades: **Volcar en segundo plano** (Facturas Revo y ficha del centro; cola de proyectos `MODE=VOLCAR;CENTER;DATE;TO`, máx. 31 días): por día registra lo que cuadra, rehace solo los cobros que lo necesitan y los registra; línea «Volcado» en el Registro de sincronizaciones. Abonos sin la pregunta de Nº factura corregida. Reembolso de abono con pasarela sin serie (se omite `CheckSalesDocNoIsNotUsed` solo para esa línea). Propina en cobro de 0 €. Cobro anulado tras registrar → Pendiente (Actualizar estados), efecto con sufijo -2. Descripción «Abono …» en cobros de abonos. Cobros no registrados en el volcado: motivo en el cobro y en Incidencias pagos.
+- Antes de volcar en producción, por empresa: propinas (cuenta y -VISA), quitar DIAG-CBRO de las secciones de COBROS, revisar el mapeo de **Crédito** (en el sandbox frena las facturas pagadas con Crédito). Orden: Cebrian primero. Tiempo: 3,5–7 min por centro y día.
+
 ## Estado a 17/11/2026
 
 - **1.0.27.0 compilada, pendiente de probar en el sandbox e instalar**: botón **Registrar cobros** en Facturas Revo (codeunit `Revo Payment Poster`: registra solo las líneas de cobro de las facturas ya registradas, sección por sección, filtrando por Nº documento externo), estado de cobro **Registrado** (también lo marca *Actualizar estados* si se registró a mano; *Rehacer cobros* no toca facturas con cobros registrados), descripción del pago «Factura <nº> - <método> (<caja>)» (pedido de Pablo) y bloqueo de la sección al numerar líneas (H4).

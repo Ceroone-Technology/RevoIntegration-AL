@@ -18,6 +18,7 @@ codeunit 50417 "Revo Payment Poster"
         ForeignLineTxt: Label '%1: en el diario %2/%3 hay una línea suya que no creó la integración. No se ha registrado.', Comment = '%1 = nº factura Revo, %2 = plantilla, %3 = sección';
         PostErrorTxt: Label '%1: BC dio error al registrar los cobros del diario %2/%3: %4', Comment = '%1 = nº factura Revo, %2 = plantilla, %3 = sección, %4 = error';
         BatchKeyTok: Label '%1|%2', Locked = true;
+        AnnulledTxt: Label 'Cobro anulado en BC después de registrarlo: vuelve a Pendiente para generarse de nuevo.';
 
     /// <summary>
     /// Registra los cobros de las facturas filtradas. Devuelve cuántas facturas tienen ahora todos sus cobros
@@ -78,6 +79,90 @@ codeunit 50417 "Revo Payment Poster"
                 end;
         end;
         exit(Changed);
+    end;
+
+    /// <summary>Registra los cobros de una factura Revo (lo usa el volcado en segundo plano).</summary>
+    procedure PostHeader(HeaderEntryNo: Integer; var Reason: Text): Boolean
+    begin
+        exit(PostHeaderPayments(HeaderEntryNo, Reason));
+    end;
+
+    /// <summary>
+    /// Cobros anulados en BC después de registrarlos (efectivo revertido, o contraasiento de un cobro con efecto): la
+    /// factura vuelve a tener pendiente lo que liquidaba ese cobro, pero en la integración sigue «Registrado» y nunca se
+    /// volvería a generar. Si lo pendiente de la factura (menos lo que aún no se ha registrado o se omitió) coincide con
+    /// todos sus cobros registrados, o con uno solo de ellos, esos cobros vuelven a Pendiente para generarse de nuevo.
+    /// Si no se puede saber cuál es, no se toca nada. Devuelve si cambió alguno.
+    /// </summary>
+    procedure ResetAnnulledPayments(HeaderEntryNo: Integer): Boolean
+    var
+        RevoHeader: Record "Revo Invoice Header";
+        RevoPayment: Record "Revo Payment";
+        CustLedgerEntry: Record "Cust. Ledger Entry";
+        PostedEntryNos: List of [Integer];
+        ToReset: List of [Integer];
+        EntryNo: Integer;
+        PostedAmount: Decimal;
+        OtherAmount: Decimal;
+        Annulled: Decimal;
+        IsCreditMemo: Boolean;
+    begin
+        if not RevoHeader.Get(HeaderEntryNo) then
+            exit(false);
+        if (RevoHeader.Status <> RevoHeader.Status::Posted) or RevoHeader."Pre-existing Document" or (RevoHeader."Posted Document No." = '') then
+            exit(false);
+        IsCreditMemo := RevoHeader."Sales Document Type" = RevoHeader."Sales Document Type"::"Credit Memo";
+        CustLedgerEntry.SetRange("Customer No.", RevoHeader."Customer No.");
+        CustLedgerEntry.SetRange("Document No.", RevoHeader."Posted Document No.");
+        if IsCreditMemo then
+            CustLedgerEntry.SetRange("Document Type", CustLedgerEntry."Document Type"::"Credit Memo")
+        else
+            CustLedgerEntry.SetRange("Document Type", CustLedgerEntry."Document Type"::Invoice);
+        if not CustLedgerEntry.FindFirst() then
+            exit(false);
+        CustLedgerEntry.CalcFields("Remaining Amount");
+        if CustLedgerEntry."Remaining Amount" = 0 then
+            exit(false);
+
+        RevoPayment.SetRange("Header Entry No.", HeaderEntryNo);
+        if RevoPayment.FindSet() then
+            repeat
+                // Cobros con el signo al revés (cambio devuelto, H5): no se puede saber qué liquidan. No se toca.
+                if (IsCreditMemo and (RevoPayment.Amount > 0)) or ((not IsCreditMemo) and (RevoPayment.Amount < 0)) then
+                    exit(false);
+                if RevoPayment.Status = RevoPayment.Status::Posted then begin
+                    PostedAmount += Abs(RevoPayment.Amount);
+                    PostedEntryNos.Add(RevoPayment."Entry No.");
+                end else
+                    OtherAmount += Abs(RevoPayment.Amount);
+            until RevoPayment.Next() = 0;
+        Annulled := Abs(CustLedgerEntry."Remaining Amount") - OtherAmount;
+        if (Annulled <= 0) or (PostedEntryNos.Count() = 0) then
+            exit(false);
+        if Annulled = PostedAmount then
+            ToReset := PostedEntryNos
+        else
+            foreach EntryNo in PostedEntryNos do begin
+                RevoPayment.Get(EntryNo);
+                if Abs(RevoPayment.Amount) = Annulled then
+                    ToReset.Add(EntryNo);
+            end;
+        if ToReset.Count() <> 1 then
+            if Annulled <> PostedAmount then
+                exit(false);
+        foreach EntryNo in ToReset do begin
+            RevoPayment.Get(EntryNo);
+            RevoPayment.Status := RevoPayment.Status::Pending;
+            RevoPayment."Journal Template Name" := '';
+            RevoPayment."Journal Batch Name" := '';
+            RevoPayment."Journal Line No." := 0;
+            RevoPayment."Gateway Journal Line No." := 0;
+            RevoPayment."Tip Journal Line No." := 0;
+            RevoPayment.Attempts := 0;
+            RevoPayment."Error Message" := CopyStr(AnnulledTxt, 1, MaxStrLen(RevoPayment."Error Message"));
+            RevoPayment.Modify();
+        end;
+        exit(true);
     end;
 
     local procedure PostHeaderPayments(HeaderEntryNo: Integer; var Reason: Text): Boolean
@@ -216,6 +301,7 @@ codeunit 50417 "Revo Payment Poster"
             // Solo si su línea ya no está en el diario (BC la borra al registrarla).
             if not GenJournalLine.Get(TemplateName, BatchName, RevoPayment."Journal Line No.") then begin
                 RevoPayment.Status := RevoPayment.Status::Posted;
+                RevoPayment."Error Message" := '';
                 RevoPayment.Modify();
             end;
         end;

@@ -126,6 +126,20 @@ page 50402 "Revo Center Card"
                     Orchestrator.OpenRelaunchDialog(Rec."Code", Today() - 1);
                 end;
             }
+            action(BulkPost)
+            {
+                ApplicationArea = All;
+                Caption = 'Volcar en segundo plano';
+                Image = PostBatch;
+                ToolTip = 'Encola el volcado de este centro para un rango de días: registra las facturas que cuadran y sus cobros, en segundo plano.';
+
+                trigger OnAction()
+                var
+                    Orchestrator: Codeunit "Revo Sync Orchestrator";
+                begin
+                    Orchestrator.OpenBulkPostDialog(Rec."Code", Today() - 1);
+                end;
+            }
         }
         area(Navigation)
         {
@@ -161,6 +175,7 @@ page 50402 "Revo Center Card"
         {
             actionref(TestConnection_Promoted; TestConnection) { }
             actionref(RelaunchDay_Promoted; RelaunchDay) { }
+            actionref(BulkPost_Promoted; BulkPost) { }
             actionref(SuperGroups_Promoted; SuperGroups) { }
             actionref(PaymentMethods_Promoted; PaymentMethods) { }
         }

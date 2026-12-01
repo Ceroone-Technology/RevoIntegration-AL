@@ -30,7 +30,10 @@ codeunit 50405 "Revo Payment Builder"
         PaymentDescriptionTxt: Label 'Factura %1 - %2 (%3)', Comment = '%1 = nº factura Revo, %2 = método de pago, %3 = caja';
         PaymentMethodTxt: Label 'Metodo de pago: %1', Comment = '%1 = método de pago';
         GatewayDescriptionTxt: Label 'Factura %1 - %2', Comment = '%1 = nº factura Revo, %2 = método de pago';
+        CrMemoPaymentDescriptionTxt: Label 'Abono %1 - %2 (%3)', Comment = '%1 = nº abono Revo, %2 = método de pago, %3 = caja';
+        CrMemoGatewayDescriptionTxt: Label 'Abono %1 - %2', Comment = '%1 = nº abono Revo, %2 = método de pago';
         TipDescriptionTxt: Label 'Propina factura %1 - %2', Comment = '%1 = nº factura Revo, %2 = método de pago';
+        BillSuffixTok: Label '%1-%2', Locked = true;
         TipAccountMissingErr: Label 'El método "%1" del centro %2 contabiliza propinas, pero falta la Cuenta propinas en la Configuración Revo.', Comment = '%1 = método, %2 = centro';
 
     procedure CreateJournalLine(var RevoPayment: Record "Revo Payment")
@@ -56,21 +59,35 @@ codeunit 50405 "Revo Payment Builder"
             MarkSkipped(RevoPayment, PreExistingTxt);
             exit;
         end;
-        if RevoPayment.Amount = 0 then begin
-            MarkSkipped(RevoPayment, ZeroAmountTxt);
-            exit;
-        end;
-        if not PayMethodMapping.Get(RevoPayment."Center Code", RevoPayment."Payment Method") then
+        // Importe 0 sin mapeo: se omite como siempre (no hay nada que cobrar ni método que configurar).
+        if not PayMethodMapping.Get(RevoPayment."Center Code", RevoPayment."Payment Method") then begin
+            if RevoPayment.Amount = 0 then begin
+                MarkSkipped(RevoPayment, ZeroAmountTxt);
+                exit;
+            end;
             Error(MethodNotMappedErr, RevoPayment."Payment Method", RevoPayment."Center Code");
+        end;
         if PayMethodMapping."Mapping Action" = PayMethodMapping."Mapping Action"::Skip then begin
             MarkSkipped(RevoPayment, SkippedMethodTxt);
             exit;
+        end;
+        IsCreditMemo := RevoHeader."Sales Document Type" = RevoHeader."Sales Document Type"::"Credit Memo";
+        // Importe 0: se omite, salvo que traiga propina a contabilizar (cobro solo de propina en el datáfono).
+        if RevoPayment.Amount = 0 then begin
+            TipAmount := GetTipToPost(RevoPayment, PayMethodMapping, IsCreditMemo, false);
+            if TipAmount = 0 then begin
+                MarkSkipped(RevoPayment, ZeroAmountTxt);
+                exit;
+            end;
         end;
         PayMethodMapping.TestField("Journal Template Name");
         PayMethodMapping.TestField("Journal Batch Name");
         GenJournalBatch.Get(PayMethodMapping."Journal Template Name", PayMethodMapping."Journal Batch Name");
         RevoCenter.Get(RevoPayment."Center Code");
-        IsCreditMemo := RevoHeader."Sales Document Type" = RevoHeader."Sales Document Type"::"Credit Memo";
+        if RevoPayment.Amount = 0 then begin
+            CreateTipOnlyLines(RevoPayment, RevoHeader, RevoCenter, PayMethodMapping, GenJournalBatch, TipAmount);
+            exit;
+        end;
         // Importe de la línea = cobro de Revo con el signo contrario: un cobro de factura (+) abona al cliente (−) y
         // uno de abono (−) le carga (+). Un cobro negativo en una factura (cambio devuelto con otro método) da una
         // línea positiva: ya no es un Pago que liquide la factura, sino un cargo suelto (H5).
@@ -187,13 +204,12 @@ codeunit 50405 "Revo Payment Builder"
             GatewayLine.Validate("Payment Method Code", PaymentLine."Payment Method Code");
         if GatewayLine.Amount > 0 then begin
             GatewayLine.Validate("Document Type", GatewayLine."Document Type"::Bill);
-            GatewayLine.Validate("Bill No.", Format(GetBillNo(RevoPayment), 0, 9));
+            GatewayLine.Validate("Bill No.", GetBillNo(RevoPayment, PaymentLine."Document No."));
         end else
             GatewayLine.Validate("Document Type", GatewayLine."Document Type"::"Credit Memo");
         GatewayLine."Document No." := PaymentLine."Document No.";
         GatewayLine.Validate("Due Date", PaymentLine."Posting Date");
-        GatewayLine.Description := CopyStr(StrSubstNo(GatewayDescriptionTxt, RevoHeader."Revo Invoice No.", RevoPayment."Payment Method"),
-            1, MaxStrLen(GatewayLine.Description));
+        GatewayLine.Description := CopyStr(GetGatewayDescription(RevoHeader, RevoPayment), 1, MaxStrLen(GatewayLine.Description));
         DimHelper.ApplyCenterDimension(RevoCenter, GatewayLine."Dimension Set ID",
             GatewayLine."Shortcut Dimension 1 Code", GatewayLine."Shortcut Dimension 2 Code");
         GatewayLine.Insert(true);
@@ -252,17 +268,141 @@ codeunit 50405 "Revo Payment Builder"
         exit(TipLine."Line No.");
     end;
 
-    /// <summary>Nº efecto: nº de movimiento del cobro Revo, único en la empresa (ver InsertGatewayLine).</summary>
-    local procedure GetBillNo(RevoPayment: Record "Revo Payment"): Integer
+    /// <summary>
+    /// Nº efecto: nº de movimiento del cobro Revo, único en la empresa (ver InsertGatewayLine). Si ese efecto ya existe
+    /// para el documento (un cobro registrado, anulado con contraasiento y vuelto a generar: su efecto sigue en
+    /// Documentos cerrados), se añade un sufijo -2, -3…; si no, BC daría «Ya existe efecto».
+    /// </summary>
+    local procedure GetBillNo(RevoPayment: Record "Revo Payment"; DocumentNo: Code[20]): Code[20]
+    var
+        CustLedgerEntry: Record "Cust. Ledger Entry";
+        BaseNo: Text;
+        Candidate: Code[20];
+        Suffix: Integer;
     begin
-        exit(RevoPayment."Entry No.");
+        BaseNo := Format(RevoPayment."Entry No.", 0, 9);
+        Candidate := CopyStr(BaseNo, 1, MaxStrLen(Candidate));
+        CustLedgerEntry.SetRange("Document Type", CustLedgerEntry."Document Type"::Bill);
+        CustLedgerEntry.SetRange("Document No.", DocumentNo);
+        Suffix := 1;
+        repeat
+            CustLedgerEntry.SetRange("Bill No.", Candidate);
+            if CustLedgerEntry.IsEmpty() then
+                exit(Candidate);
+            Suffix += 1;
+            Candidate := CopyStr(StrSubstNo(BillSuffixTok, BaseNo, Suffix), 1, MaxStrLen(Candidate));
+        until Suffix > 99;
+        exit(Candidate);
     end;
 
+    /// <summary>
+    /// Cobro de importe 0 que solo trae propina (el cliente pagó la propina aparte en el datáfono): sin línea de pago al
+    /// cliente, porque no liquida nada de la factura; solo el efecto al cliente pasarela por la propina y la línea de la
+    /// propina a la 465. Nº línea diario = la del efecto, para que Rehacer y Registrar cobros la reconozcan.
+    /// </summary>
+    local procedure CreateTipOnlyLines(var RevoPayment: Record "Revo Payment"; RevoHeader: Record "Revo Invoice Header"; RevoCenter: Record "Revo Center"; PayMethodMapping: Record "Revo Pay. Method Mapping"; GenJournalBatch: Record "Gen. Journal Batch"; TipAmount: Decimal)
+    var
+        RevoSetup: Record "Revo Setup";
+        BaseLine: Record "Gen. Journal Line";
+        LastGenJournalLine: Record "Gen. Journal Line";
+        GatewayLineNo: Integer;
+        TipLineNo: Integer;
+    begin
+        RevoSetup.GetSetup();
+        if RevoSetup."Tip G/L Account No." = '' then
+            Error(TipAccountMissingErr, RevoPayment."Payment Method", RevoPayment."Center Code");
+        LastGenJournalLine.LockTable();
+        LastGenJournalLine.SetRange("Journal Template Name", GenJournalBatch."Journal Template Name");
+        LastGenJournalLine.SetRange("Journal Batch Name", GenJournalBatch.Name);
+        if LastGenJournalLine.FindLast() then;
+
+        // Línea base en memoria (no se inserta): da a las otras dos la fecha, el nº de documento y los textos.
+        BaseLine.Init();
+        BaseLine."Journal Template Name" := GenJournalBatch."Journal Template Name";
+        BaseLine."Journal Batch Name" := GenJournalBatch.Name;
+        BaseLine."Line No." := LastGenJournalLine."Line No.";
+        BaseLine.SetUpNewLine(LastGenJournalLine, 0, true);
+        BaseLine.Validate("Posting Date", GetPostingDate(RevoPayment, RevoHeader));
+        if GenJournalBatch."No. Series" = '' then
+            BaseLine."Document No." := RevoHeader."Sales Document No.";
+        BaseLine."External Document No." := CopyStr(RevoHeader."Revo Invoice No.", 1, MaxStrLen(BaseLine."External Document No."));
+        BaseLine.Comment := CopyStr(StrSubstNo(PaymentMethodTxt, RevoPayment."Payment Method"), 1, MaxStrLen(BaseLine.Comment));
+        BaseLine.Amount := 0;
+        if PayMethodMapping."Payment Method Code" <> '' then
+            BaseLine."Payment Method Code" := PayMethodMapping."Payment Method Code";
+
+        GatewayLineNo := InsertGatewayLine(BaseLine, PayMethodMapping."Gateway Customer No.", RevoCenter, RevoHeader, RevoPayment, TipAmount);
+        TipLineNo := InsertTipLine(BaseLine, GatewayLineNo, RevoSetup."Tip G/L Account No.", RevoCenter, RevoHeader, RevoPayment, TipAmount);
+
+        RevoPayment.Status := RevoPayment.Status::Created;
+        RevoPayment."Journal Template Name" := GenJournalBatch."Journal Template Name";
+        RevoPayment."Journal Batch Name" := GenJournalBatch.Name;
+        RevoPayment."Journal Line No." := GatewayLineNo;
+        RevoPayment."Gateway Journal Line No." := 0;
+        RevoPayment."Tip Journal Line No." := TipLineNo;
+        RevoPayment."Error Message" := '';
+        RevoPayment."Processed At" := CurrentDateTime();
+        RevoPayment.Modify(true);
+    end;
+
+    /// <summary>
+    /// Volcado: si un cobro creado y sin registrar no está como lo crearía hoy la integración, hay que rehacerlo antes
+    /// de registrarlo. Casos: la sección ya no tiene serie y la línea conserva un nº de la serie (G02001…, H2); el nº de
+    /// efecto no es el nº de movimiento del cobro (los «1, 2…» del 13–15/11, H6); falta la propina o el cliente pasarela
+    /// que ahora pide el mapeo; o el método pasó a Omitir.
+    /// </summary>
+    procedure NeedsRedo(RevoPayment: Record "Revo Payment"): Boolean
+    var
+        RevoHeader: Record "Revo Invoice Header";
+        PayMethodMapping: Record "Revo Pay. Method Mapping";
+        GenJournalBatch: Record "Gen. Journal Batch";
+        GenJournalLine: Record "Gen. Journal Line";
+        GatewayLine: Record "Gen. Journal Line";
+        IsCreditMemo: Boolean;
+        IsReversed: Boolean;
+    begin
+        if RevoPayment.Status <> RevoPayment.Status::Created then
+            exit(false);
+        if not RevoHeader.Get(RevoPayment."Header Entry No.") then
+            exit(false);
+        if not GenJournalLine.Get(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name", RevoPayment."Journal Line No.") then
+            exit(false);
+        if GenJournalBatch.Get(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name") then
+            if (GenJournalBatch."No. Series" = '') and (GenJournalLine."Document No." <> RevoHeader."Sales Document No.") then
+                exit(true);
+        if RevoPayment."Gateway Journal Line No." <> 0 then
+            if GatewayLine.Get(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name", RevoPayment."Gateway Journal Line No.") then
+                if GatewayLine."Document Type" = GatewayLine."Document Type"::Bill then
+                    if StrPos(GatewayLine."Bill No.", Format(RevoPayment."Entry No.", 0, 9)) <> 1 then
+                        exit(true);
+        if not PayMethodMapping.Get(RevoPayment."Center Code", RevoPayment."Payment Method") then
+            exit(false);
+        if PayMethodMapping."Mapping Action" = PayMethodMapping."Mapping Action"::Skip then
+            exit(true);
+        IsCreditMemo := RevoHeader."Sales Document Type" = RevoHeader."Sales Document Type"::"Credit Memo";
+        IsReversed := (IsCreditMemo and (RevoPayment.Amount > 0)) or ((not IsCreditMemo) and (RevoPayment.Amount < 0));
+        if (RevoPayment."Tip Journal Line No." = 0) and (GetTipToPost(RevoPayment, PayMethodMapping, IsCreditMemo, IsReversed) <> 0) then
+            exit(true);
+        if (PayMethodMapping."Gateway Customer No." <> '') and (RevoPayment.Amount <> 0) and (RevoPayment."Gateway Journal Line No." = 0) then
+            exit(true);
+        exit(false);
+    end;
+
+    /// <summary>«Factura nº - método (caja)», o «Abono …» si el documento Revo es un abono.</summary>
     local procedure GetPaymentDescription(RevoHeader: Record "Revo Invoice Header"; RevoPayment: Record "Revo Payment"): Text
     begin
         if RevoPayment.Cashier = '' then
-            exit(StrSubstNo(GatewayDescriptionTxt, RevoHeader."Revo Invoice No.", RevoPayment."Payment Method"));
+            exit(GetGatewayDescription(RevoHeader, RevoPayment));
+        if RevoHeader."Sales Document Type" = RevoHeader."Sales Document Type"::"Credit Memo" then
+            exit(StrSubstNo(CrMemoPaymentDescriptionTxt, RevoHeader."Revo Invoice No.", RevoPayment."Payment Method", RevoPayment.Cashier));
         exit(StrSubstNo(PaymentDescriptionTxt, RevoHeader."Revo Invoice No.", RevoPayment."Payment Method", RevoPayment.Cashier));
+    end;
+
+    local procedure GetGatewayDescription(RevoHeader: Record "Revo Invoice Header"; RevoPayment: Record "Revo Payment"): Text
+    begin
+        if RevoHeader."Sales Document Type" = RevoHeader."Sales Document Type"::"Credit Memo" then
+            exit(StrSubstNo(CrMemoGatewayDescriptionTxt, RevoHeader."Revo Invoice No.", RevoPayment."Payment Method"));
+        exit(StrSubstNo(GatewayDescriptionTxt, RevoHeader."Revo Invoice No.", RevoPayment."Payment Method"));
     end;
 
     local procedure GetPostingDate(RevoPayment: Record "Revo Payment"; RevoHeader: Record "Revo Invoice Header"): Date

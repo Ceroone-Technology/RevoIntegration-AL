@@ -33,6 +33,15 @@ codeunit 50408 "Revo Sync Orchestrator"
         IntegrationCommentTok: Label 'Metodo de pago:', Locked = true;
         RedoPaymentMissingTxt: Label '%1: el cobro %2 ya está registrado o su línea se borró del diario. No se ha tocado esta factura.', Comment = '%1 = nº factura Revo, %2 = método de pago';
         RedoForeignLineTxt: Label '%1: hay una línea suya en el diario %2/%3 que no creó la integración. No se ha tocado esta factura.', Comment = '%1 = nº factura Revo, %2 = plantilla, %3 = sección';
+        ModeParamTok: Label 'MODE', Locked = true;
+        BulkPostModeTok: Label 'VOLCAR', Locked = true;
+        BatchWithSeriesShortTxt: Label 'Cobros sin registrar: la sección del diario tiene Nº serie (quítela para que el Nº documento sea el nº de factura).';
+        PaymentsNotPostedTxt: Label 'Cobros sin registrar: BC no los registró; vea el Log de errores Revo.';
+        BulkPostJobDescriptionTxt: Label 'Revo: volcar %1 %2..%3', Comment = '%1 = centro, %2 = desde, %3 = hasta';
+        BulkPostQst: Label 'Se encolará el volcado del centro %1 del %2 al %3 (%4 días). Para cada día: se registran las facturas y abonos que cuadran con Revo, se rehacen los cobros sin registrar que lo necesiten (nº de documento, nº de efecto, propinas) y se registran. Lo que no cuadre queda en borrador con su motivo. ¿Continuar?', Comment = '%1 = centro, %2 = desde, %3 = hasta, %4 = nº días';
+        BulkPostQueuedMsg: Label 'Volcado encolado. Se procesa en segundo plano, un día detrás de otro; el resultado de cada día queda en el Registro de sincronizaciones.';
+        AllCentersTxt: Label '(todos)';
+        BatchWithSeriesTxt: Label 'La sección %1/%2 tiene Nº serie (%3): sus cobros no se registran en el volcado. Quite la serie de la sección para que lleven el nº de factura y vuelva a lanzar el volcado.', Comment = '%1 = plantilla, %2 = sección, %3 = serie';
 
     procedure RunDailySync(CenterFilter: Text)
     var
@@ -151,9 +160,15 @@ codeunit 50408 "Revo Sync Orchestrator"
             if StatusChanged or ChecksChanged then
                 CurrHeader.Modify();
             // Cobros registrados a mano desde el diario: pasan a Registrado.
-            if CurrHeader.Status = CurrHeader.Status::Posted then
+            if CurrHeader.Status = CurrHeader.Status::Posted then begin
                 if PaymentPoster.MarkManuallyPosted(EntryNo) then
                     ChecksChanged := true;
+                // Cobros anulados en BC (revertidos o con contraasiento): vuelven a Pendiente para generarse de nuevo.
+                if PaymentPoster.ResetAnnulledPayments(EntryNo) then begin
+                    ChecksChanged := true;
+                    RefreshPaymentIssue(EntryNo);
+                end;
+            end;
             if StatusChanged or ChecksChanged then
                 Changed += 1;
         end;
@@ -862,6 +877,211 @@ codeunit 50408 "Revo Sync Orchestrator"
             if ForDate < ToDate then
                 Sleep(PauseBetweenDaysMs);
         end;
+    end;
+
+    /// <summary>
+    /// Volcado (decisión de contabilidad: cierre de noviembre 2026): abre el diálogo de centro y fechas y encola el
+    /// volcado en la cola de proyectos.
+    /// </summary>
+    procedure OpenBulkPostDialog(DefaultCenterCode: Code[20]; DefaultDate: Date)
+    var
+        RelaunchDialog: Page "Revo Relaunch Day";
+        CenterCode: Code[20];
+        ForDate: Date;
+        ToDate: Date;
+        CenterText: Text;
+    begin
+        RelaunchDialog.SetBulkPostMode();
+        RelaunchDialog.SetValues(DefaultCenterCode, DefaultDate);
+        if RelaunchDialog.RunModal() <> Action::OK then
+            exit;
+        RelaunchDialog.GetValues(CenterCode, ForDate, ToDate);
+        if ForDate = 0D then
+            Error(DateRequiredErr);
+        if ToDate = 0D then
+            ToDate := ForDate;
+        ValidateRange(ForDate, ToDate);
+        CenterText := CenterCode;
+        if CenterText = '' then
+            CenterText := AllCentersTxt;
+        if not Confirm(BulkPostQst, false, CenterText, ForDate, ToDate, ToDate - ForDate + 1) then
+            exit;
+        EnqueueBulkPost(CenterCode, ForDate, ToDate);
+        Message(BulkPostQueuedMsg);
+    end;
+
+    procedure EnqueueBulkPost(CenterCode: Code[20]; FromDate: Date; ToDate: Date)
+    var
+        JobQueueEntry: Record "Job Queue Entry";
+    begin
+        JobQueueEntry.Init();
+        JobQueueEntry."Object Type to Run" := JobQueueEntry."Object Type to Run"::Codeunit;
+        JobQueueEntry."Object ID to Run" := Codeunit::"Revo Sync Job";
+        JobQueueEntry."Parameter String" := CopyStr(StrSubstNo('%1=%2;%3=%4;%5=%6;%7=%8', ModeParamTok, BulkPostModeTok,
+            CenterParamTok, CenterCode, DateParamTok, Format(FromDate, 0, 9), ToDateParamTok, Format(ToDate, 0, 9)),
+            1, MaxStrLen(JobQueueEntry."Parameter String"));
+        JobQueueEntry.Description := CopyStr(StrSubstNo(BulkPostJobDescriptionTxt, CenterCode, FromDate, ToDate), 1, MaxStrLen(JobQueueEntry.Description));
+        JobQueueEntry."Earliest Start Date/Time" := CurrentDateTime();
+        JobQueueEntry."Maximum No. of Attempts to Run" := 1;
+        Codeunit.Run(Codeunit::"Job Queue - Enqueue", JobQueueEntry);
+    end;
+
+    procedure IsBulkPostParameter(ParameterString: Text): Boolean
+    var
+        Parts: List of [Text];
+        Part: Text;
+    begin
+        Parts := ParameterString.Split(';');
+        foreach Part in Parts do
+            if UpperCase(DelChr(Part, '=', ' ')) = StrSubstNo('%1=%2', ModeParamTok, BulkPostModeTok) then
+                exit(true);
+        exit(false);
+    end;
+
+    /// <summary>
+    /// Volcado de un rango, día a día y centro a centro: registra las facturas que cuadran, rehace los cobros sin
+    /// registrar que lo necesiten y los registra. Cada factura y cada sección van en su propia transacción: un error
+    /// solo afecta a ese elemento (queda en el log) y el volcado sigue. No llama a la API de Revo.
+    /// </summary>
+    procedure BulkPostDays(CenterCode: Code[20]; FromDate: Date; ToDate: Date)
+    var
+        RevoCenter: Record "Revo Center";
+        ReportedBatches: List of [Text];
+        ForDate: Date;
+    begin
+        if ToDate = 0D then
+            ToDate := FromDate;
+        ValidateRange(FromDate, ToDate);
+        for ForDate := FromDate to ToDate do begin
+            RevoCenter.Reset();
+            RevoCenter.SetRange(Enabled, true);
+            if CenterCode <> '' then
+                RevoCenter.SetRange(Code, CenterCode);
+            if RevoCenter.FindSet() then
+                repeat
+                    BulkPostCenterDay(RevoCenter.Code, ForDate, ReportedBatches);
+                until RevoCenter.Next() = 0;
+        end;
+    end;
+
+    local procedure BulkPostCenterDay(CenterCode: Code[20]; ForDate: Date; var ReportedBatches: List of [Text])
+    var
+        RevoHeader: Record "Revo Invoice Header";
+        LogEntryNo: Integer;
+        UnpostedCount: Integer;
+        FirstReason: Text;
+    begin
+        LogEntryNo := SyncLogger.StartRun(CenterCode, ForDate, Enum::"Revo Sync Run Type"::BulkPost);
+        // 1. Estados al día (lo registrado a mano pasa a Registrado) y facturas/abonos que cuadran.
+        RevoHeader.SetCurrentKey("Center Code", Status, "Invoice Date");
+        RevoHeader.SetRange("Center Code", CenterCode);
+        RevoHeader.SetRange(Status, RevoHeader.Status::Created);
+        RevoHeader.SetRange("Invoice Date", ForDate);
+        RefreshStatuses(RevoHeader);
+        Commit();
+        RevoHeader.Reset();
+        RevoHeader.SetCurrentKey("Center Code", Status, "Invoice Date");
+        RevoHeader.SetRange("Center Code", CenterCode);
+        RevoHeader.SetRange("Invoice Date", ForDate);
+        PostMatchingHeaders(RevoHeader);
+        // 2. Cobros de las facturas registradas del día.
+        BulkPostPayments(CenterCode, ForDate, ReportedBatches, UnpostedCount, FirstReason);
+        SyncLogger.FinishRun(LogEntryNo);
+        SyncLogger.AddUnpostedPayments(LogEntryNo, UnpostedCount, FirstReason);
+    end;
+
+    /// <summary>
+    /// Registra los cobros de las facturas registradas del día. Devuelve cuántas facturas se quedaron con cobros sin
+    /// registrar y el primer motivo; el motivo queda también en el «Mensaje de error» de esos cobros (siguen Creados).
+    /// </summary>
+    local procedure BulkPostPayments(CenterCode: Code[20]; ForDate: Date; var ReportedBatches: List of [Text]; var UnpostedCount: Integer; var FirstReason: Text)
+    var
+        RevoHeader: Record "Revo Invoice Header";
+        RevoPayment: Record "Revo Payment";
+        PaymentBuilder: Codeunit "Revo Payment Builder";
+        PaymentPoster: Codeunit "Revo Payment Poster";
+        EntryNos: List of [Integer];
+        EntryNo: Integer;
+        Reason: Text;
+        NeedsRedo: Boolean;
+    begin
+        RevoHeader.SetCurrentKey("Center Code", Status, "Invoice Date");
+        RevoHeader.SetRange("Center Code", CenterCode);
+        RevoHeader.SetRange(Status, RevoHeader.Status::Posted);
+        RevoHeader.SetRange("Invoice Date", ForDate);
+        RevoHeader.SetLoadFields("Entry No.");
+        if RevoHeader.FindSet() then
+            repeat
+                EntryNos.Add(RevoHeader."Entry No.");
+            until RevoHeader.Next() = 0;
+        foreach EntryNo in EntryNos do begin
+            // Cobros que aún no estaban en el diario (pendientes o en error) se crean ahora.
+            ProcessHeaderPayments(EntryNo, true);
+            RevoPayment.Reset();
+            RevoPayment.SetRange("Header Entry No.", EntryNo);
+            RevoPayment.SetRange(Status, RevoPayment.Status::Created);
+            if not RevoPayment.IsEmpty() then begin
+                NeedsRedo := false;
+                if RevoPayment.FindSet() then
+                    repeat
+                        if PaymentBuilder.NeedsRedo(RevoPayment) then
+                            NeedsRedo := true;
+                    until NeedsRedo or (RevoPayment.Next() = 0);
+                if NeedsRedo then
+                    RedoHeaderPayments(EntryNo, Reason);
+                Reason := '';
+                if HasBatchWithSeries(EntryNo, ReportedBatches) then
+                    Reason := BatchWithSeriesShortTxt
+                else
+                    PaymentPoster.PostHeader(EntryNo, Reason);
+                RevoPayment.Reset();
+                RevoPayment.SetRange("Header Entry No.", EntryNo);
+                RevoPayment.SetRange(Status, RevoPayment.Status::Created);
+                if not RevoPayment.IsEmpty() then begin
+                    UnpostedCount += 1;
+                    if Reason = '' then
+                        Reason := PaymentsNotPostedTxt;
+                    if FirstReason = '' then
+                        FirstReason := Reason;
+                    RevoPayment.ModifyAll("Error Message", CopyStr(Reason, 1, MaxStrLen(RevoPayment."Error Message")));
+                    Commit();
+                end;
+                RefreshPaymentIssue(EntryNo);
+            end;
+        end;
+    end;
+
+    /// <summary>
+    /// Una sección con Nº serie numera los cobros con la serie (G02001…) y BC exige registrarlos en orden: el volcado no
+    /// los registra y lo deja en el log de errores una sola vez por sección y ejecución.
+    /// </summary>
+    local procedure HasBatchWithSeries(HeaderEntryNo: Integer; var ReportedBatches: List of [Text]): Boolean
+    var
+        RevoHeader: Record "Revo Invoice Header";
+        RevoPayment: Record "Revo Payment";
+        GenJournalBatch: Record "Gen. Journal Batch";
+        BatchKey: Text;
+        Found: Boolean;
+    begin
+        RevoPayment.SetRange("Header Entry No.", HeaderEntryNo);
+        RevoPayment.SetRange(Status, RevoPayment.Status::Created);
+        if RevoPayment.FindSet() then
+            repeat
+                if GenJournalBatch.Get(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name") then
+                    if GenJournalBatch."No. Series" <> '' then begin
+                        Found := true;
+                        BatchKey := StrSubstNo('%1|%2', GenJournalBatch."Journal Template Name", GenJournalBatch.Name);
+                        if not ReportedBatches.Contains(BatchKey) then begin
+                            ReportedBatches.Add(BatchKey);
+                            RevoHeader.Get(HeaderEntryNo);
+                            ErrorLogger.LogError(Enum::"Revo Log Area"::Posting, RevoHeader."Center Code", RevoHeader."Revo Invoice No.",
+                                HeaderEntryNo, RevoHeader."Invoice Date",
+                                StrSubstNo(BatchWithSeriesTxt, GenJournalBatch."Journal Template Name", GenJournalBatch.Name, GenJournalBatch."No. Series"));
+                            Commit();
+                        end;
+                    end;
+            until RevoPayment.Next() = 0;
+        exit(Found);
     end;
 
     procedure EnqueueRelaunch(CenterCode: Code[20]; ForDate: Date)

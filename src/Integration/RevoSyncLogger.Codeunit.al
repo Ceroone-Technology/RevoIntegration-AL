@@ -35,6 +35,29 @@ codeunit 50413 "Revo Sync Logger"
         Commit();
     end;
 
+    /// <summary>
+    /// Volcado: facturas registradas cuyos cobros no se pudieron registrar. Se suman a «Incidencias pagos» y, si no había
+    /// otra causa, el motivo pasa a ser la causa principal.
+    /// </summary>
+    procedure AddUnpostedPayments(EntryNo: Integer; UnpostedCount: Integer; FirstReason: Text)
+    var
+        SyncLog: Record "Revo Sync Log";
+    begin
+        if UnpostedCount = 0 then
+            exit;
+        if not SyncLog.Get(EntryNo) then
+            exit;
+        SyncLog."Payment Issues" += UnpostedCount;
+        if SyncLog.Result = SyncLog.Result::OK then
+            SyncLog.Result := SyncLog.Result::WithIssues;
+        if (SyncLog."Main Issue" = '') and (FirstReason <> '') then begin
+            SyncLog."Main Issue" := CopyStr(FirstReason, 1, MaxStrLen(SyncLog."Main Issue"));
+            SyncLog."Main Issue Count" := UnpostedCount;
+        end;
+        SyncLog.Modify();
+        Commit();
+    end;
+
     procedure FinishRun(EntryNo: Integer)
     var
         SyncLog: Record "Revo Sync Log";

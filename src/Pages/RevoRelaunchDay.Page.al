@@ -31,6 +31,20 @@ page 50414 "Revo Relaunch Day"
         CenterCode: Code[20];
         RelaunchDate: Date;
         RelaunchToDate: Date;
+        BulkPostMode: Boolean;
+        BulkPostCaptionTxt: Label 'Volcar en segundo plano (registrar facturas y cobros)';
+
+    /// <summary>El mismo diálogo (centro y fechas) sirve para el volcado: solo cambia el título.</summary>
+    procedure SetBulkPostMode()
+    begin
+        BulkPostMode := true;
+    end;
+
+    trigger OnOpenPage()
+    begin
+        if BulkPostMode then
+            CurrPage.Caption := BulkPostCaptionTxt;
+    end;
 
     procedure SetValues(NewCenterCode: Code[20]; NewDate: Date)
     begin
