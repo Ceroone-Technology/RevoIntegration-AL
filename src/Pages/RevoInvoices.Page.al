@@ -20,6 +20,15 @@ page 50410 "Revo Invoices"
                 field("Invoice Time"; Rec."Invoice Time") { }
                 field("Revo Invoice No."; Rec."Revo Invoice No.") { }
                 field(Status; Rec.Status) { StyleExpr = StatusStyle; }
+                field(PaymentStatusText; PaymentStatusText)
+                {
+                    Caption = 'Estado cobro';
+                    ToolTip = 'Cobrado: todos los cobros registrados. Sin registrar: cobros en el diario de cobros pendientes de registrar. Parcial: unos registrados y otros no. Con incidencia: cobros pendientes de crear o con error. Sin cobros: la factura no tiene cobros que registrar (a 0, invitación, método omitido o documento preexistente).';
+                    Editable = false;
+                    StyleExpr = PaymentStatusStyle;
+                }
+                field("Posted Payments"; Rec."Posted Payments") { }
+                field("Payments in Journal"; Rec."Payments in Journal") { }
                 field("Error Message"; Rec."Error Message") { StyleExpr = StatusStyle; }
                 field("Post Blocked Reason"; Rec."Post Blocked Reason") { Style = Ambiguous; }
                 field("Forced Post"; Rec."Forced Post") { }
@@ -381,10 +390,22 @@ page 50410 "Revo Invoices"
             Caption = 'Incidencia de pagos';
             Filters = where("Payment Issue" = const(true));
         }
+        view(PostedNotCollected)
+        {
+            Caption = 'Registradas con cobros sin registrar';
+            Filters = where(Status = const(Posted), "Payments in Journal" = filter(> 0));
+        }
     }
 
     var
         StatusStyle: Text;
+        PaymentStatusText: Text;
+        PaymentStatusStyle: Text;
+        PaymentCollectedTxt: Label 'Cobrado';
+        PaymentInJournalTxt: Label 'Sin registrar';
+        PaymentPartialTxt: Label 'Parcial';
+        PaymentIssueTxt: Label 'Con incidencia';
+        NoPaymentsTxt: Label 'Sin cobros';
         PaymentStyle: Text;
         LinesStyle: Text;
         BCStyle: Text;
@@ -438,6 +459,7 @@ page 50410 "Revo Invoices"
     trigger OnAfterGetRecord()
     begin
         StatusStyle := Rec.GetStatusStyle();
+        SetPaymentStatus();
         if Rec."Sales Document No." = '' then
             SalesDocTypeText := ''
         else
@@ -454,5 +476,35 @@ page 50410 "Revo Invoices"
             BCStyle := 'Unfavorable'
         else
             BCStyle := 'Standard';
+    end;
+
+    local procedure SetPaymentStatus()
+    begin
+        Rec.CalcFields("Pending Payments", "Payments in Journal", "Posted Payments");
+        PaymentStatusStyle := 'Standard';
+        case true of
+            Rec."Pending Payments" > 0:
+                begin
+                    PaymentStatusText := PaymentIssueTxt;
+                    PaymentStatusStyle := 'Unfavorable';
+                end;
+            (Rec."Payments in Journal" > 0) and (Rec."Posted Payments" > 0):
+                begin
+                    PaymentStatusText := PaymentPartialTxt;
+                    PaymentStatusStyle := 'Ambiguous';
+                end;
+            Rec."Payments in Journal" > 0:
+                begin
+                    PaymentStatusText := PaymentInJournalTxt;
+                    PaymentStatusStyle := 'Ambiguous';
+                end;
+            Rec."Posted Payments" > 0:
+                begin
+                    PaymentStatusText := PaymentCollectedTxt;
+                    PaymentStatusStyle := 'Favorable';
+                end;
+            else
+                PaymentStatusText := NoPaymentsTxt;
+        end;
     end;
 }

@@ -581,21 +581,21 @@ codeunit 50408 "Revo Sync Orchestrator"
                 end;
                 if RevoPayment.Status = RevoPayment.Status::Created then begin
                     if (not AddLinkedLine(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name",
-                        RevoPayment."Journal Line No.", LinesToDelete)) and (not Unpaid)
+                        RevoPayment."Journal Line No.", RevoHeader."Revo Invoice No.", LinesToDelete)) and (not Unpaid)
                     then begin
                         Reason := StrSubstNo(RedoPaymentMissingTxt, RevoHeader."Revo Invoice No.", RevoPayment."Payment Method");
                         exit(false);
                     end;
                     if RevoPayment."Gateway Journal Line No." <> 0 then
                         if (not AddLinkedLine(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name",
-                            RevoPayment."Gateway Journal Line No.", LinesToDelete)) and (not Unpaid)
+                            RevoPayment."Gateway Journal Line No.", RevoHeader."Revo Invoice No.", LinesToDelete)) and (not Unpaid)
                         then begin
                             Reason := StrSubstNo(RedoPaymentMissingTxt, RevoHeader."Revo Invoice No.", RevoPayment."Payment Method");
                             exit(false);
                         end;
                     if RevoPayment."Tip Journal Line No." <> 0 then
                         if (not AddLinkedLine(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name",
-                            RevoPayment."Tip Journal Line No.", LinesToDelete)) and (not Unpaid)
+                            RevoPayment."Tip Journal Line No.", RevoHeader."Revo Invoice No.", LinesToDelete)) and (not Unpaid)
                         then begin
                             Reason := StrSubstNo(RedoPaymentMissingTxt, RevoHeader."Revo Invoice No.", RevoPayment."Payment Method");
                             exit(false);
@@ -638,11 +638,12 @@ codeunit 50408 "Revo Sync Orchestrator"
         exit(true);
     end;
 
-    local procedure AddLinkedLine(TemplateName: Code[10]; BatchName: Code[10]; LineNo: Integer; var LinesToDelete: List of [RecordId]): Boolean
+    local procedure AddLinkedLine(TemplateName: Code[10]; BatchName: Code[10]; LineNo: Integer; RevoInvoiceNo: Code[50]; var LinesToDelete: List of [RecordId]): Boolean
     var
         GenJournalLine: Record "Gen. Journal Line";
+        PaymentPoster: Codeunit "Revo Payment Poster";
     begin
-        if not GenJournalLine.Get(TemplateName, BatchName, LineNo) then
+        if not PaymentPoster.FindOwnLine(TemplateName, BatchName, LineNo, RevoInvoiceNo, GenJournalLine) then
             exit(false);
         LinesToDelete.Add(GenJournalLine.RecordId);
         exit(true);

@@ -24,6 +24,7 @@ cliente: **Luis Huapaya** (Ceroone). Detalle técnico y estructura: [README.md](
 
 ## Estado a 01/12/2026
 
+- **1.0.31.0 probada en el sandbox**: columna Estado cobro en Facturas Revo y vista «Registradas con cobros sin registrar»; FindOwnLine (la línea en blanco 10000 que deja BC ya no se toma por la del cobro). 1.0.30.0 en Production desde las 22:44; las 9 facturas de Cebrian sin línea ya cobradas.
 - **1.0.30.0 probada en el sandbox**: Rehacer cobros (y el volcado) rehace un cobro cuya línea se borró del diario solo si la factura sigue sin cobrar (pendiente por el total, sin cobros Revo registrados y sin movimientos de cliente con la factura en Nº documento externo). Pendiente de instalar en Production para las 9 facturas de Cebrian (CCAS-000097276, 097719, 097720, 097724, 097725, 097727–097730).
 - Cebrian (CCA) volcada del 06 al 30/11 con la 1.0.29.0. Pendiente: 05/11, Cheerfy (CCAS-000097569) y 2 facturas de 0 € (Forzar subida).
 - **1.0.29.0 compilada y probada en el sandbox (GAL 04–07/08/2026), pendiente de instalar en producción** (Production y Olé y Amigos). Pablo dio el OK el 01/12 para «volcar todo» y cerrar noviembre.

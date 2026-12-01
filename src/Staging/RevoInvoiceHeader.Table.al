@@ -146,6 +146,22 @@ table 50410 "Revo Invoice Header"
             CalcFormula = count("Revo Payment" where("Header Entry No." = field("Entry No."), Status = filter(Pending | Error)));
             Editable = false;
         }
+        field(33; "Payments in Journal"; Integer)
+        {
+            Caption = 'Cobros sin registrar';
+            ToolTip = 'Especifica el número de cobros de la factura creados en el diario de cobros y aún sin registrar.';
+            FieldClass = FlowField;
+            CalcFormula = count("Revo Payment" where("Header Entry No." = field("Entry No."), Status = const(Created)));
+            Editable = false;
+        }
+        field(34; "Posted Payments"; Integer)
+        {
+            Caption = 'Cobros registrados';
+            ToolTip = 'Especifica el número de cobros de la factura ya registrados en BC.';
+            FieldClass = FlowField;
+            CalcFormula = count("Revo Payment" where("Header Entry No." = field("Entry No."), Status = const(Posted)));
+            Editable = false;
+        }
         field(40; Status; Enum "Revo Doc. Status")
         {
             Caption = 'Estado';

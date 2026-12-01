@@ -71,7 +71,7 @@ codeunit 50417 "Revo Payment Poster"
             until RevoPayment.Next() = 0;
         foreach PaymentEntryNo in PaymentEntryNos do begin
             RevoPayment.Get(PaymentEntryNo);
-            if not GenJournalLine.Get(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name", RevoPayment."Journal Line No.") then
+            if not FindOwnLine(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name", RevoPayment."Journal Line No.", RevoHeader."Revo Invoice No.", GenJournalLine) then
                 if IsPostedInLedger(RevoHeader) then begin
                     RevoPayment.Status := RevoPayment.Status::Posted;
                     RevoPayment."Error Message" := '';
@@ -131,6 +131,18 @@ codeunit 50417 "Revo Payment Poster"
                     exit(false);
             until CustLedgerEntry.Next() = 0;
         exit(true);
+    end;
+
+    /// <summary>
+    /// La línea del diario de un cobro Revo, solo si sigue siendo suya (Nº documento externo = factura Revo). Al registrar
+    /// todas las líneas de una sección, BC deja una línea en blanco con el nº 10000, que puede coincidir con el de un
+    /// cobro ya registrado (CCAS-000097276 Volveremos, Cebrian, 01/12/2026): esa línea no es del cobro.
+    /// </summary>
+    procedure FindOwnLine(TemplateName: Code[10]; BatchName: Code[10]; LineNo: Integer; RevoInvoiceNo: Code[50]; var GenJournalLine: Record "Gen. Journal Line"): Boolean
+    begin
+        if not GenJournalLine.Get(TemplateName, BatchName, LineNo) then
+            exit(false);
+        exit(GenJournalLine."External Document No." = CopyStr(RevoInvoiceNo, 1, MaxStrLen(GenJournalLine."External Document No.")));
     end;
 
     /// <summary>Registra los cobros de una factura Revo (lo usa el volcado en segundo plano).</summary>
@@ -250,7 +262,7 @@ codeunit 50417 "Revo Payment Poster"
             exit(false);
         end;
         repeat
-            if not GenJournalLine.Get(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name", RevoPayment."Journal Line No.") then begin
+            if not FindOwnLine(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name", RevoPayment."Journal Line No.", RevoHeader."Revo Invoice No.", GenJournalLine) then begin
                 Reason := StrSubstNo(MissingLineTxt, RevoHeader."Revo Invoice No.", RevoPayment."Payment Method",
                     RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name");
                 exit(false);
@@ -335,11 +347,14 @@ codeunit 50417 "Revo Payment Poster"
 
     local procedure MarkBatchPosted(HeaderEntryNo: Integer; TemplateName: Code[10]; BatchName: Code[10])
     var
+        RevoHeader: Record "Revo Invoice Header";
         RevoPayment: Record "Revo Payment";
         GenJournalLine: Record "Gen. Journal Line";
         PaymentEntryNos: List of [Integer];
         PaymentEntryNo: Integer;
     begin
+        if not RevoHeader.Get(HeaderEntryNo) then
+            exit;
         RevoPayment.SetRange("Header Entry No.", HeaderEntryNo);
         RevoPayment.SetRange(Status, RevoPayment.Status::Created);
         RevoPayment.SetRange("Journal Template Name", TemplateName);
@@ -350,8 +365,9 @@ codeunit 50417 "Revo Payment Poster"
             until RevoPayment.Next() = 0;
         foreach PaymentEntryNo in PaymentEntryNos do begin
             RevoPayment.Get(PaymentEntryNo);
-            // Solo si su línea ya no está en el diario (BC la borra al registrarla).
-            if not GenJournalLine.Get(TemplateName, BatchName, RevoPayment."Journal Line No.") then begin
+            // Solo si su línea ya no está en el diario (BC la borra al registrarla; la línea en blanco que BC deja
+            // con el mismo nº no cuenta).
+            if not FindOwnLine(TemplateName, BatchName, RevoPayment."Journal Line No.", RevoHeader."Revo Invoice No.", GenJournalLine) then begin
                 RevoPayment.Status := RevoPayment.Status::Posted;
                 RevoPayment."Error Message" := '';
                 RevoPayment.Modify();
