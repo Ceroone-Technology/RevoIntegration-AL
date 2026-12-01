@@ -563,9 +563,13 @@ codeunit 50408 "Revo Sync Orchestrator"
         LinesToDelete: List of [RecordId];
         PaymentEntryNos: List of [Integer];
         PaymentEntryNo: Integer;
+        PaymentPoster: Codeunit "Revo Payment Poster";
+        Unpaid: Boolean;
     begin
         RevoHeader.Get(HeaderEntryNo);
-        // 1. Las líneas que creó la integración deben seguir en el diario sin registrar.
+        // Si la factura sigue pendiente por el total, ningún cobro se registró: aunque falte su línea se puede rehacer.
+        Unpaid := PaymentPoster.IsDocumentUnpaid(HeaderEntryNo);
+        // 1. Las líneas que creó la integración deben seguir en el diario sin registrar (o la factura, sin cobrar).
         RevoPayment.SetRange("Header Entry No.", HeaderEntryNo);
         if RevoPayment.FindSet() then
             repeat
@@ -576,22 +580,22 @@ codeunit 50408 "Revo Sync Orchestrator"
                     exit(false);
                 end;
                 if RevoPayment.Status = RevoPayment.Status::Created then begin
-                    if not AddLinkedLine(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name",
-                        RevoPayment."Journal Line No.", LinesToDelete)
+                    if (not AddLinkedLine(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name",
+                        RevoPayment."Journal Line No.", LinesToDelete)) and (not Unpaid)
                     then begin
                         Reason := StrSubstNo(RedoPaymentMissingTxt, RevoHeader."Revo Invoice No.", RevoPayment."Payment Method");
                         exit(false);
                     end;
                     if RevoPayment."Gateway Journal Line No." <> 0 then
-                        if not AddLinkedLine(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name",
-                            RevoPayment."Gateway Journal Line No.", LinesToDelete)
+                        if (not AddLinkedLine(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name",
+                            RevoPayment."Gateway Journal Line No.", LinesToDelete)) and (not Unpaid)
                         then begin
                             Reason := StrSubstNo(RedoPaymentMissingTxt, RevoHeader."Revo Invoice No.", RevoPayment."Payment Method");
                             exit(false);
                         end;
                     if RevoPayment."Tip Journal Line No." <> 0 then
-                        if not AddLinkedLine(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name",
-                            RevoPayment."Tip Journal Line No.", LinesToDelete)
+                        if (not AddLinkedLine(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name",
+                            RevoPayment."Tip Journal Line No.", LinesToDelete)) and (not Unpaid)
                         then begin
                             Reason := StrSubstNo(RedoPaymentMissingTxt, RevoHeader."Revo Invoice No.", RevoPayment."Payment Method");
                             exit(false);

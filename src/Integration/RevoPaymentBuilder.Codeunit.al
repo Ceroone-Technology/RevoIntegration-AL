@@ -358,6 +358,7 @@ codeunit 50405 "Revo Payment Builder"
         GenJournalBatch: Record "Gen. Journal Batch";
         GenJournalLine: Record "Gen. Journal Line";
         GatewayLine: Record "Gen. Journal Line";
+        PaymentPoster: Codeunit "Revo Payment Poster";
         IsCreditMemo: Boolean;
         IsReversed: Boolean;
     begin
@@ -365,8 +366,9 @@ codeunit 50405 "Revo Payment Builder"
             exit(false);
         if not RevoHeader.Get(RevoPayment."Header Entry No.") then
             exit(false);
+        // Sin su línea en el diario: solo se rehace si la factura sigue sin cobrar (línea borrada a mano).
         if not GenJournalLine.Get(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name", RevoPayment."Journal Line No.") then
-            exit(false);
+            exit(PaymentPoster.IsDocumentUnpaid(RevoPayment."Header Entry No."));
         if GenJournalBatch.Get(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name") then
             if (GenJournalBatch."No. Series" = '') and (GenJournalLine."Document No." <> RevoHeader."Sales Document No.") then
                 exit(true);

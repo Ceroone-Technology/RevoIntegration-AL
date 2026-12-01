@@ -24,6 +24,8 @@ cliente: **Luis Huapaya** (Ceroone). Detalle técnico y estructura: [README.md](
 
 ## Estado a 01/12/2026
 
+- **1.0.30.0 probada en el sandbox**: Rehacer cobros (y el volcado) rehace un cobro cuya línea se borró del diario solo si la factura sigue sin cobrar (pendiente por el total, sin cobros Revo registrados y sin movimientos de cliente con la factura en Nº documento externo). Pendiente de instalar en Production para las 9 facturas de Cebrian (CCAS-000097276, 097719, 097720, 097724, 097725, 097727–097730).
+- Cebrian (CCA) volcada del 06 al 30/11 con la 1.0.29.0. Pendiente: 05/11, Cheerfy (CCAS-000097569) y 2 facturas de 0 € (Forzar subida).
 - **1.0.29.0 compilada y probada en el sandbox (GAL 04–07/08/2026), pendiente de instalar en producción** (Production y Olé y Amigos). Pablo dio el OK el 01/12 para «volcar todo» y cerrar noviembre.
 - Novedades: **Volcar en segundo plano** (Facturas Revo y ficha del centro; cola de proyectos `MODE=VOLCAR;CENTER;DATE;TO`, máx. 31 días): por día registra lo que cuadra, rehace solo los cobros que lo necesitan y los registra; línea «Volcado» en el Registro de sincronizaciones. Abonos sin la pregunta de Nº factura corregida. Reembolso de abono con pasarela sin serie (se omite `CheckSalesDocNoIsNotUsed` solo para esa línea). Propina en cobro de 0 €. Cobro anulado tras registrar → Pendiente (Actualizar estados), efecto con sufijo -2. Descripción «Abono …» en cobros de abonos. Cobros no registrados en el volcado: motivo en el cobro y en Incidencias pagos.
 - Antes de volcar en producción, por empresa: propinas (cuenta y -VISA), quitar DIAG-CBRO de las secciones de COBROS, revisar el mapeo de **Crédito** (en el sandbox frena las facturas pagadas con Crédito). Orden: Cebrian primero. Tiempo: 3,5–7 min por centro y día.

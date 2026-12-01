@@ -74,11 +74,63 @@ codeunit 50417 "Revo Payment Poster"
             if not GenJournalLine.Get(RevoPayment."Journal Template Name", RevoPayment."Journal Batch Name", RevoPayment."Journal Line No.") then
                 if IsPostedInLedger(RevoHeader) then begin
                     RevoPayment.Status := RevoPayment.Status::Posted;
+                    RevoPayment."Error Message" := '';
                     RevoPayment.Modify();
                     Changed := true;
                 end;
         end;
         exit(Changed);
+    end;
+
+    /// <summary>
+    /// Factura (o abono) registrada que sigue pendiente por su importe completo y sin ningún cobro Revo registrado:
+    /// ningún cobro la ha liquidado, así que sus cobros se pueden volver a crear aunque falte su línea en el diario
+    /// (líneas borradas a mano; CCAS-000097719…730 de Cebrian, 01/12/2026).
+    /// </summary>
+    procedure IsDocumentUnpaid(HeaderEntryNo: Integer): Boolean
+    var
+        RevoHeader: Record "Revo Invoice Header";
+        RevoPayment: Record "Revo Payment";
+        CustLedgerEntry: Record "Cust. Ledger Entry";
+    begin
+        if not RevoHeader.Get(HeaderEntryNo) then
+            exit(false);
+        if (RevoHeader.Status <> RevoHeader.Status::Posted) or RevoHeader."Pre-existing Document" or (RevoHeader."Posted Document No." = '') then
+            exit(false);
+        RevoPayment.SetRange("Header Entry No.", HeaderEntryNo);
+        RevoPayment.SetRange(Status, RevoPayment.Status::Posted);
+        if not RevoPayment.IsEmpty() then
+            exit(false);
+        CustLedgerEntry.SetRange("Customer No.", RevoHeader."Customer No.");
+        CustLedgerEntry.SetRange("Document No.", RevoHeader."Posted Document No.");
+        if RevoHeader."Sales Document Type" = RevoHeader."Sales Document Type"::"Credit Memo" then
+            CustLedgerEntry.SetRange("Document Type", CustLedgerEntry."Document Type"::"Credit Memo")
+        else
+            CustLedgerEntry.SetRange("Document Type", CustLedgerEntry."Document Type"::Invoice);
+        if not CustLedgerEntry.FindFirst() then
+            exit(false);
+        if not CustLedgerEntry.Open then
+            exit(false);
+        CustLedgerEntry.CalcFields(Amount, "Remaining Amount");
+        if (CustLedgerEntry.Amount = 0) or (CustLedgerEntry."Remaining Amount" <> CustLedgerEntry.Amount) then
+            exit(false);
+        // Ningún cobro registrado con la factura en Nº documento externo, de ningún cliente (pago, reembolso, efecto o
+        // abono a la pasarela), aunque no esté liquidado contra ella: así también se descartan los cobros registrados a mano.
+        CustLedgerEntry.Reset();
+        CustLedgerEntry.SetCurrentKey("External Document No.");
+        CustLedgerEntry.SetRange("External Document No.", RevoHeader."Revo Invoice No.");
+        CustLedgerEntry.SetFilter("Document Type", '%1|%2|%3|%4', CustLedgerEntry."Document Type"::Payment,
+            CustLedgerEntry."Document Type"::Refund, CustLedgerEntry."Document Type"::Bill, CustLedgerEntry."Document Type"::"Credit Memo");
+        if CustLedgerEntry.FindSet() then
+            repeat
+                // El propio abono de venta (mismo cliente y nº) no es un cobro.
+                if not ((CustLedgerEntry."Document Type" = CustLedgerEntry."Document Type"::"Credit Memo") and
+                    (CustLedgerEntry."Customer No." = RevoHeader."Customer No.") and
+                    (CustLedgerEntry."Document No." = RevoHeader."Posted Document No."))
+                then
+                    exit(false);
+            until CustLedgerEntry.Next() = 0;
+        exit(true);
     end;
 
     /// <summary>Registra los cobros de una factura Revo (lo usa el volcado en segundo plano).</summary>
